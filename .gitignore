@@ -1,1 +1,28 @@
-/node_modules
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Hardhat
+artifacts/
+cache/
+typechain-types/
+
+# Coverage
+coverage/
+coverage.json/
+
+# Environment
+.env
+.env.local
+
+# Extension build
+extension/.output/
+extension/.wxt/
+extension/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
