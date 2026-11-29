@@ -34,8 +34,12 @@ export const Unlock: React.FC<UnlockProps> = ({ onUnlock, onReset }) => {
   return (
     <div className="flex flex-col items-center justify-between h-full p-6 text-center select-none">
       <div className="flex flex-col items-center mt-12 w-full">
-        <div className="w-16 h-16 rounded-2xl bg-primary/20 border border-primary/40 flex items-center justify-center mb-4 shadow-lg shadow-primary/10">
-          <Lock className="w-8 h-8 text-primary" />
+        <div className="w-20 h-20 rounded-full overflow-hidden p-1 flex items-center justify-center mb-4 shadow-xl border-2 border-[#FF653F] shadow-[#FF653F]/25 bg-white/5">
+          <img
+            src="/logo.jpg"
+            alt="KayWallet Logo"
+            className="w-full h-full object-cover rounded-full"
+          />
         </div>
 
         <h1 className="text-xl font-bold text-foreground">Welcome Back</h1>

@@ -1,15 +1,14 @@
 import React, { useState } from "react";
-import { ArrowLeft, Copy, Check, QrCode, AlertTriangle, ExternalLink } from "lucide-react";
+import { ArrowLeft, Copy, Check, QrCode, ExternalLink, ShieldCheck } from "lucide-react";
 import { NetworkConfig } from "../services/storageService";
 
 interface ReceiveProps {
   account: { address: string; name: string };
   network: NetworkConfig;
-  isDeployed: boolean;
   onBack: () => void;
 }
 
-export const Receive: React.FC<ReceiveProps> = ({ account, network, isDeployed, onBack }) => {
+export const Receive: React.FC<ReceiveProps> = ({ account, network, onBack }) => {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -22,40 +21,41 @@ export const Receive: React.FC<ReceiveProps> = ({ account, network, isDeployed, 
     <div className="flex flex-col h-full p-4 justify-between">
       <div>
         <div className="flex items-center gap-2 mb-4">
-          <button onClick={onBack} className="p-1 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground">
+          <button onClick={onBack} className="p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white">
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <h2 className="text-base font-bold text-foreground">Receive Assets</h2>
+          <h2 className="text-base font-bold text-white">Receive Assets</h2>
         </div>
 
-        <div className="flex flex-col items-center p-6 rounded-2xl bg-card border border-border text-center">
-          {/* Simulated QR Code display */}
-          <div className="w-44 h-44 rounded-xl bg-white p-3 flex flex-col items-center justify-center shadow-md mb-4">
-            <QrCode className="w-36 h-36 text-black" />
+        <div className="flex flex-col items-center p-6 rounded-2xl bg-[#221D5E] border border-[#3730AA] text-center">
+          {/* QR Code Container */}
+          <div className="w-40 h-40 rounded-2xl bg-white p-3 flex flex-col items-center justify-center shadow-lg mb-4">
+            <QrCode className="w-32 h-32 text-black" />
           </div>
 
-          <p className="text-xs font-semibold text-foreground mb-1">{account.name}</p>
-          <p className="text-xs font-mono text-muted-foreground break-all px-2 select-all mb-4">
+          <p className="text-xs font-bold text-white mb-1">{account.name}</p>
+          <p className="text-xs font-mono text-[#FFC85C] break-all px-2 select-all mb-4">
             {account.address}
           </p>
 
           <button
             onClick={handleCopy}
-            className="flex items-center gap-1.5 py-2 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold shadow-sm transition-all"
+            className="flex items-center gap-1.5 py-2.5 px-5 rounded-xl bg-[#FF653F] hover:bg-[#E8542F] text-white text-xs font-bold shadow-md shadow-[#FF653F]/20 transition-all active:scale-95"
           >
-            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            {copied ? <Check className="w-4 h-4 text-[#FFC85C]" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? "Address Copied!" : "Copy Address"}</span>
           </button>
         </div>
 
-        {!isDeployed && (
-          <div className="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-start gap-2 text-xs">
-            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-            <p className="leading-relaxed">
-              This counterfactual smart account address is ready to receive native ETH and ERC-20 tokens immediately. The contract wallet will be deployed on-chain on your first outgoing transaction.
-            </p>
+        <div className="mt-4 p-3 rounded-2xl bg-[#221D5E]/70 border border-[#3730AA] text-xs text-white/80 space-y-1">
+          <div className="flex items-center gap-1.5 text-[#FFC85C] font-semibold">
+            <ShieldCheck className="w-4 h-4" />
+            <span>Supported Network</span>
           </div>
-        )}
+          <p className="text-[11px] text-white/70 leading-relaxed">
+            Send only {network.name} assets (Sepolia ETH for gas, KAY, or compatible ERC-20 tokens) to this address.
+          </p>
+        </div>
       </div>
 
       {network.explorerUrl && (
@@ -63,9 +63,9 @@ export const Receive: React.FC<ReceiveProps> = ({ account, network, isDeployed, 
           href={`${network.explorerUrl}/address/${account.address}`}
           target="_blank"
           rel="noreferrer"
-          className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-all py-2"
+          className="flex items-center justify-center gap-1.5 text-xs text-[#FFC85C] hover:underline transition-all py-2"
         >
-          <span>View on Explorer</span>
+          <span>View on Sepolia Etherscan</span>
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
       )}

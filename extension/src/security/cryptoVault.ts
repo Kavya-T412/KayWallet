@@ -13,8 +13,9 @@ export interface WalletVaultData {
   mnemonic?: string;
   privateKeys?: { [address: string]: string };
   accounts: {
-    address: string; // Counterfactual Smart Account address
+    address: string; // Active operational wallet address
     ownerAddress: string; // EOA owner address
+    smartAccountAddress?: string; // Counterfactual Smart Account address
     index: number;
     name: string;
     salt: string;

@@ -87,9 +87,9 @@ export const BatchSend: React.FC<BatchSendProps> = ({
           <div className="w-16 h-16 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center mb-4">
             <CheckCircle2 className="w-8 h-8" />
           </div>
-          <h2 className="text-lg font-bold text-foreground">Atomic Batch Broadcast!</h2>
-          <p className="text-xs text-muted-foreground mt-1 max-w-[240px]">
-            {items.length} transactions executed atomically in a single ERC-4337 UserOperation.
+          <h2 className="text-lg font-bold text-white">Batch Transactions Executed!</h2>
+          <p className="text-xs text-white/70 mt-1 max-w-[240px]">
+            {items.length} transfers executed on {network.name}.
           </p>
 
           <div className="mt-4 p-3 rounded-xl bg-secondary/60 border border-border text-left w-full">

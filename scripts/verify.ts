@@ -1,4 +1,4 @@
-import { run } from "hardhat";
+import { run, ethers } from "hardhat";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -24,9 +24,9 @@ async function main() {
 
   // Verify Modules
   const modules = [
-    { name: "RecoveryModule", address: deployments.recoveryModule },
-    { name: "SpendingLimitModule", address: deployments.spendingLimitModule },
-    { name: "BatchExecutionModule", address: deployments.batchExecutionModule },
+    { name: "RecoveryModule", address: deployments.recoveryModule, args: [] },
+    { name: "SpendingLimitModule", address: deployments.spendingLimitModule, args: [] },
+    { name: "BatchExecutionModule", address: deployments.batchExecutionModule, args: [] },
   ];
 
   for (const mod of modules) {
@@ -34,10 +34,41 @@ async function main() {
       console.log(`Verifying ${mod.name} at ${mod.address}...`);
       await run("verify:verify", {
         address: mod.address,
-        constructorArguments: [],
+        constructorArguments: mod.args,
       });
     } catch (err: any) {
       console.log(`${mod.name} verification:`, err.message);
+    }
+  }
+
+  // Verify KavToken
+  if (deployments.kavToken) {
+    try {
+      console.log(`Verifying KavToken at ${deployments.kavToken}...`);
+      const initialSupply = ethers.parseUnits("1000000", 18);
+      await run("verify:verify", {
+        address: deployments.kavToken,
+        constructorArguments: [deployments.deployer, initialSupply],
+      });
+    } catch (err: any) {
+      console.log("KavToken verification:", err.message);
+    }
+  }
+
+  // Verify KavTokenReward
+  if (deployments.kavTokenReward) {
+    try {
+      console.log(`Verifying KavTokenReward at ${deployments.kavTokenReward}...`);
+      await run("verify:verify", {
+        address: deployments.kavTokenReward,
+        constructorArguments: [
+          deployments.kavToken,
+          deployments.verificationSigner || deployments.deployer,
+          deployments.deployer,
+        ],
+      });
+    } catch (err: any) {
+      console.log("KavTokenReward verification:", err.message);
     }
   }
 

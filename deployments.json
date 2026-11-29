@@ -1,12 +1,15 @@
 {
-  "network": "hardhat",
-  "chainId": 31337,
-  "entryPoint": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  "factory": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-  "accountImplementation": "0xCafac3dD18aC6c6e92c921884f9E4176737C052c",
-  "recoveryModule": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-  "spendingLimitModule": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-  "batchExecutionModule": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
-  "deployedAt": "2026-11-28T11:49:57.220Z",
-  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+  "network": "sepolia",
+  "chainId": 11155111,
+  "entryPoint": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+  "factory": "0x7b0BBac0340Aa84c13c28A8F34a6B8e220121313",
+  "accountImplementation": "0x28Bd335Caf40d24067335E72A4e71f3B8a2576F0",
+  "recoveryModule": "0x99b332E12c796F45bfd525a6E32D5111B112494C",
+  "spendingLimitModule": "0xe1D1Af05B3837ee9ed16c2Ff73ffE150921Dc3c3",
+  "batchExecutionModule": "0x52A9bf3b6473fC3A2e2dd6Bbe4c331D3e43dc5fA",
+  "kavToken": "0xCc25D6d77d1b0B1a75C0Dd4C6F0f74B4523a9659",
+  "kavTokenReward": "0x66Dc096bdB7061842D281D60b289Ee99DEe4D8EA",
+  "verificationSigner": "0x9536CDc600d7ca088492873f7c93a78b354C5c71",
+  "deployedAt": "2026-11-29T09:24:26.753Z",
+  "deployer": "0x9536CDc600d7ca088492873f7c93a78b354C5c71"
 }

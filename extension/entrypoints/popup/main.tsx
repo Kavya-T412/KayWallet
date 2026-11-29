@@ -1,3 +1,7 @@
+if (typeof (globalThis as any).process === "undefined") {
+  (globalThis as any).process = { env: {} };
+}
+
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";

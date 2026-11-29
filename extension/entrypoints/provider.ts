@@ -45,6 +45,30 @@ class KayWalletProvider {
     });
   }
 
+  public async enable(): Promise<string[]> {
+    return this.request({ method: "eth_requestAccounts" });
+  }
+
+  public isConnected(): boolean {
+    return true;
+  }
+
+  public sendAsync(payload: any, callback: (err: any, response?: any) => void): void {
+    this.request({ method: payload.method, params: payload.params || [] })
+      .then((result) => callback(null, { id: payload.id, jsonrpc: "2.0", result }))
+      .catch((err) => callback(err, { id: payload.id, jsonrpc: "2.0", error: { message: err.message, code: -32603 } }));
+  }
+
+  public send(methodOrPayload: any, paramsOrCallback?: any): any {
+    if (typeof methodOrPayload === "string") {
+      return this.request({ method: methodOrPayload, params: paramsOrCallback || [] });
+    }
+    if (typeof paramsOrCallback === "function") {
+      return this.sendAsync(methodOrPayload, paramsOrCallback);
+    }
+    return this.request({ method: methodOrPayload.method, params: methodOrPayload.params || [] });
+  }
+
   public on(event: string, callback: ProviderCallback): this {
     if (!this._events[event]) {
       this._events[event] = [];

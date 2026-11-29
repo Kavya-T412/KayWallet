@@ -1,5 +1,5 @@
 import React from "react";
-import { Lock, ShieldCheck, Globe, ChevronDown } from "lucide-react";
+import { Lock, ChevronDown } from "lucide-react";
 import { shortenAddress } from "../utils/format";
 import { NetworkConfig } from "../services/storageService";
 
@@ -19,36 +19,40 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAccounts,
 }) => {
   return (
-    <header className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60 backdrop-blur sticky top-0 z-50">
+    <header className="flex items-center justify-between px-4 py-3 border-b border-[#3730AA] bg-[#1E1A54] sticky top-0 z-50">
       <div className="flex items-center gap-2">
-        <div className="w-7 h-7 rounded-lg bg-primary/20 border border-primary/40 flex items-center justify-center font-bold text-primary text-sm shadow-inner">
-          K
+        <div className="w-7 h-7 rounded-full overflow-hidden shadow-sm border border-white/20 bg-white/5 flex items-center justify-center shrink-0">
+          <img
+            src="/logo.jpg"
+            alt="KayWallet"
+            className="w-full h-full object-cover rounded-full"
+          />
         </div>
         <button
           onClick={onOpenNetworks}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary/80 hover:bg-secondary text-xs font-medium text-foreground transition-all border border-border/50"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#2A2482] hover:bg-[#3730AA] text-xs font-semibold text-white transition-all border border-[#FF653F]/30 shadow-sm"
+          title="Ethereum Sepolia Network Details"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="max-w-[100px] truncate">{network.name}</span>
-          <ChevronDown className="w-3 h-3 text-muted-foreground" />
+          <span className="max-w-[120px] truncate">{network.name}</span>
+          <ChevronDown className="w-3 h-3 text-white/70" />
         </button>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-2">
         {account && (
           <button
             onClick={onOpenAccounts}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-muted/60 hover:bg-muted text-xs font-mono text-muted-foreground hover:text-foreground transition-all"
-            title="Switch or view accounts"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#3730AA] hover:bg-[#4338CA] text-xs font-mono text-white transition-all border border-white/10"
+            title="Switch accounts"
           >
             <span>{shortenAddress(account.address)}</span>
-            <ChevronDown className="w-3 h-3 text-muted-foreground" />
+            <ChevronDown className="w-3 h-3 text-white/70" />
           </button>
         )}
 
         <button
           onClick={onLock}
-          className="p-1.5 rounded-lg hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-all"
+          className="p-1.5 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-all"
           title="Lock wallet"
         >
           <Lock className="w-4 h-4" />

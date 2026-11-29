@@ -6,9 +6,13 @@ import * as dotenv from "dotenv";
 dotenv.config();
 
 const SEPOLIA_RPC_URL = process.env.SEPOLIA_RPC_URL || "https://rpc.sepolia.org";
-const PRIVATE_KEY = process.env.PRIVATE_KEY && process.env.PRIVATE_KEY.length === 66
-  ? [process.env.PRIVATE_KEY]
-  : [];
+const rawKey = process.env.PRIVATE_KEY ? process.env.PRIVATE_KEY.trim() : "";
+const formattedKey = rawKey
+  ? rawKey.startsWith("0x")
+    ? rawKey
+    : `0x${rawKey}`
+  : "";
+const PRIVATE_KEY = formattedKey && formattedKey.length === 66 ? [formattedKey] : [];
 const ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY || "";
 
 const config: HardhatUserConfig = {

@@ -1,28 +1,32 @@
-import { defineBackground } from "wxt/sandbox";
-import { StorageService, SEPOLIA_CONFIG, HARDHAT_CONFIG, NetworkConfig, StoredTransaction } from "../src/services/storageService";
-import { decryptVault, encryptVault, getOwnerAccount, WalletVaultData } from "../src/security/cryptoVault";
-import { UserOpService } from "../src/wallet/userOpService";
-import { AccountManager } from "../src/wallet/accountManager";
-import { type Address, type Hex, toHex } from "viem";
-
-export interface PendingApproval {
-  id: number;
-  origin: string;
-  title?: string;
-  type: "connect" | "sign_message" | "sign_typed_data" | "send_transaction";
-  params: any;
-  createdAt: number;
-  resolve: (value: any) => void;
-  reject: (err: any) => void;
+// Polyfill process for Chrome Extension MV3 service worker environment
+if (typeof (globalThis as any).process === "undefined") {
+  (globalThis as any).process = { env: {} };
 }
+if (typeof self !== "undefined" && typeof (self as any).process === "undefined") {
+  (self as any).process = (globalThis as any).process;
+}
+
+import { defineBackground } from "wxt/sandbox";
+import {
+  StorageService,
+  SEPOLIA_CONFIG,
+  NetworkConfig,
+} from "../src/services/storageService";
+import {
+  decryptVault,
+  encryptVault,
+  getOwnerAccount,
+  WalletVaultData,
+} from "../src/security/cryptoVault";
+import { AccountManager } from "../src/wallet/accountManager";
+import { type Address, type Hex, createWalletClient, createPublicClient, http } from "viem";
 
 export default defineBackground(() => {
   // In-memory active session (zeroized upon locking)
   let activeVault: WalletVaultData | null = null;
   let activePassword: string | null = null;
   let lastActiveTimestamp = Date.now();
-  let pendingApprovals: Map<number, PendingApproval> = new Map();
-  let nextApprovalId = 1;
+  let pendingApprovals: Map<number, any> = new Map();
 
   // Session activity tracker & auto-lock check
   setInterval(() => {
@@ -38,9 +42,82 @@ export default defineBackground(() => {
     lastActiveTimestamp = Date.now();
   }
 
-  function lockWallet() {
+  async function lockWallet() {
     activeVault = null;
     activePassword = null;
+    try {
+      if (typeof chrome !== "undefined" && chrome.storage?.session) {
+        await chrome.storage.session.remove(["kaywallet_session_pass", "kaywallet_session_active_at"]);
+      }
+    } catch {}
+  }
+
+  async function saveSession(password: string) {
+    activePassword = password;
+    lastActiveTimestamp = Date.now();
+    try {
+      if (typeof chrome !== "undefined" && chrome.storage?.session) {
+        await chrome.storage.session.set({
+          kaywallet_session_pass: password,
+          kaywallet_session_active_at: Date.now(),
+        });
+      }
+    } catch {}
+  }
+
+  async function getOrRestoreVault(): Promise<WalletVaultData | null> {
+    if (activeVault) {
+      const timeoutMs = (activeVault.autoLockMinutes || 15) * 60 * 1000;
+      if (Date.now() - lastActiveTimestamp > timeoutMs) {
+        await lockWallet();
+        return null;
+      }
+      return activeVault;
+    }
+
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      try {
+        const sessionData = await chrome.storage.session.get([
+          "kaywallet_session_pass",
+          "kaywallet_session_active_at",
+        ]);
+        const sessionPass = sessionData?.kaywallet_session_pass;
+        const activeAt = sessionData?.kaywallet_session_active_at || 0;
+
+        if (sessionPass) {
+          const enc = await StorageService.getEncryptedVault();
+          if (enc) {
+            const decrypted = await decryptVault(enc, sessionPass);
+            const timeoutMs = (decrypted.autoLockMinutes || 15) * 60 * 1000;
+            if (Date.now() - activeAt > timeoutMs) {
+              await lockWallet();
+              return null;
+            }
+            // Normalize operational address to owner EOA to enable direct gas payment
+            let modified = false;
+            for (const acc of decrypted.accounts) {
+              if (acc.ownerAddress && acc.address !== acc.ownerAddress) {
+                acc.smartAccountAddress = acc.address;
+                acc.address = acc.ownerAddress;
+                modified = true;
+              }
+            }
+            if (modified) {
+              const reEnc = await encryptVault(decrypted, sessionPass);
+              await StorageService.saveEncryptedVault(reEnc);
+            }
+            activeVault = decrypted;
+            activePassword = sessionPass;
+            lastActiveTimestamp = Date.now();
+            return activeVault;
+          }
+        }
+      } catch (e) {
+        console.warn("Failed to restore session from storage.session:", e);
+      }
+    }
+
+    return null;
   }
 
   // Handle messages from both popup UI and content scripts
@@ -50,11 +127,12 @@ export default defineBackground(() => {
     // 1. Popup internal communication
     if (message.type === "GET_STATUS") {
       (async () => {
+        const vault = await getOrRestoreVault();
         const hasVault = await StorageService.hasVault();
         const settings = await StorageService.getSettings();
-        const isUnlocked = activeVault !== null;
-        const activeAccount = isUnlocked && activeVault
-          ? activeVault.accounts[activeVault.activeAccountIndex]
+        const isUnlocked = vault !== null;
+        const activeAccount = isUnlocked && vault
+          ? vault.accounts[vault.activeAccountIndex]
           : null;
 
         sendResponse({
@@ -62,7 +140,7 @@ export default defineBackground(() => {
           isUnlocked,
           activeAccount,
           activeChainId: settings.activeChainId,
-          accounts: activeVault ? activeVault.accounts : [],
+          accounts: vault ? vault.accounts : [],
         });
       })();
       return true;
@@ -75,8 +153,20 @@ export default defineBackground(() => {
           if (!enc) throw new Error("No wallet vault found");
 
           const decrypted = await decryptVault(enc, message.password);
+          let modified = false;
+          for (const acc of decrypted.accounts) {
+            if (acc.ownerAddress && acc.address !== acc.ownerAddress) {
+              acc.smartAccountAddress = acc.address;
+              acc.address = acc.ownerAddress;
+              modified = true;
+            }
+          }
+          if (modified) {
+            const reEnc = await encryptVault(decrypted, message.password);
+            await StorageService.saveEncryptedVault(reEnc);
+          }
           activeVault = decrypted;
-          activePassword = message.password;
+          await saveSession(message.password);
 
           sendResponse({ success: true, vault: decrypted });
         } catch (err: any) {
@@ -87,8 +177,9 @@ export default defineBackground(() => {
     }
 
     if (message.type === "LOCK_WALLET") {
-      lockWallet();
-      sendResponse({ success: true });
+      lockWallet().then(() => {
+        sendResponse({ success: true });
+      });
       return true;
     }
 
@@ -106,13 +197,14 @@ export default defineBackground(() => {
 
           const vaultData: WalletVaultData = {
             mnemonic: credential.trim().split(/\s+/).length >= 12 ? credential.trim() : undefined,
-            privateKeys: credential.trim().split(/\s+/).length < 12 ? { [smartAccountAddr]: credential } : {},
+            privateKeys: credential.trim().split(/\s+/).length < 12 ? { [owner.address]: credential } : {},
             accounts: [
               {
-                address: smartAccountAddr,
+                address: owner.address,
                 ownerAddress: owner.address,
+                smartAccountAddress: smartAccountAddr,
                 index: 0,
-                name: "Smart Account 1",
+                name: "Account 1",
                 salt: "0",
               },
             ],
@@ -125,9 +217,145 @@ export default defineBackground(() => {
           await StorageService.saveEncryptedVault(encrypted);
 
           activeVault = vaultData;
-          activePassword = password;
+          await saveSession(password);
 
           sendResponse({ success: true, vault: vaultData });
+        } catch (err: any) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === "RENAME_ACCOUNT") {
+      (async () => {
+        try {
+          const { index, address, name } = message;
+          if (!name || !name.trim()) throw new Error("Account name cannot be empty");
+          const activeV = await getOrRestoreVault();
+          if (!activeV) throw new Error("Wallet is locked");
+
+          // Find account by address or index
+          const targetAcc = activeV.accounts.find(
+            (a, i) =>
+              (address && a.address.toLowerCase() === address.toLowerCase()) ||
+              (address && a.ownerAddress?.toLowerCase() === address.toLowerCase()) ||
+              i === index ||
+              a.index === index
+          );
+
+          if (targetAcc) {
+            targetAcc.name = name.trim();
+          } else if (activeV.accounts[index]) {
+            activeV.accounts[index].name = name.trim();
+          }
+
+          // Always get password from memory OR storage.session
+          let pass = activePassword;
+          if (!pass && typeof chrome !== "undefined" && chrome.storage?.session) {
+            const s = await chrome.storage.session.get("kaywallet_session_pass");
+            pass = s?.kaywallet_session_pass;
+          }
+
+          if (pass) {
+            const enc = await encryptVault(activeV, pass);
+            await StorageService.saveEncryptedVault(enc);
+          }
+
+          sendResponse({ success: true, updatedAccounts: activeV.accounts });
+        } catch (err: any) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === "ADD_ACCOUNT") {
+      (async () => {
+        try {
+          const activeV = await getOrRestoreVault();
+          if (!activeV) throw new Error("Wallet is locked");
+
+          const credential =
+            activeV.mnemonic ||
+            (activeV.privateKeys ? Object.values(activeV.privateKeys)[0] : null);
+          if (!credential) throw new Error("Credential not available in active session");
+
+          if (!activeV.mnemonic) {
+            throw new Error("Adding additional accounts requires a Secret Recovery Phrase.");
+          }
+
+          const nextIndex = activeV.accounts.length;
+          const owner = getOwnerAccount(activeV.mnemonic, nextIndex);
+          const settings = await StorageService.getSettings();
+          const activeNetwork = settings.networks[settings.activeChainId] || SEPOLIA_CONFIG;
+          const accountMgr = new AccountManager(activeNetwork);
+          const smartAddr = await accountMgr.computeAccountAddress(owner.address, BigInt(nextIndex));
+
+          const newAccount = {
+            address: owner.address,
+            ownerAddress: owner.address,
+            smartAccountAddress: smartAddr,
+            index: nextIndex,
+            name: `Account ${nextIndex + 1}`,
+            salt: nextIndex.toString(),
+          };
+
+          activeV.accounts.push(newAccount);
+          activeV.activeAccountIndex = nextIndex;
+
+          let pass = activePassword;
+          if (!pass && typeof chrome !== "undefined" && chrome.storage?.session) {
+            const s = await chrome.storage.session.get("kaywallet_session_pass");
+            pass = s?.kaywallet_session_pass;
+          }
+
+          if (pass) {
+            const enc = await encryptVault(activeV, pass);
+            await StorageService.saveEncryptedVault(enc);
+          }
+
+          sendResponse({
+            success: true,
+            account: newAccount,
+            accounts: activeV.accounts,
+            activeAccountIndex: activeV.activeAccountIndex,
+          });
+        } catch (err: any) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === "SWITCH_ACCOUNT") {
+      (async () => {
+        try {
+          const { index } = message;
+          const activeV = await getOrRestoreVault();
+          if (!activeV) throw new Error("Wallet is locked");
+          if (index < 0 || index >= activeV.accounts.length) {
+            throw new Error("Invalid account index");
+          }
+
+          activeV.activeAccountIndex = index;
+
+          let pass = activePassword;
+          if (!pass && typeof chrome !== "undefined" && chrome.storage?.session) {
+            const s = await chrome.storage.session.get("kaywallet_session_pass");
+            pass = s?.kaywallet_session_pass;
+          }
+
+          if (pass) {
+            const enc = await encryptVault(activeV, pass);
+            await StorageService.saveEncryptedVault(enc);
+          }
+
+          sendResponse({
+            success: true,
+            activeAccount: activeV.accounts[index],
+            activeAccountIndex: index,
+          });
         } catch (err: any) {
           sendResponse({ success: false, error: err.message });
         }
@@ -179,28 +407,30 @@ export default defineBackground(() => {
     const network = settings.networks[settings.activeChainId] || SEPOLIA_CONFIG;
 
     try {
+      const activeV = await getOrRestoreVault();
+
       switch (method) {
         case "eth_chainId":
-          return { result: toHex(network.chainId) };
+          return { result: `0x${network.chainId.toString(16)}` };
 
         case "net_version":
-          return { result: String(network.chainId) };
+          return { result: network.chainId.toString() };
 
         case "eth_accounts": {
           const permissions = await StorageService.getDAppPermissions();
           const perm = permissions.find((p) => p.origin === origin);
-          if (perm && activeVault) {
-            const acc = activeVault.accounts[activeVault.activeAccountIndex];
+          if (perm && activeV) {
+            const acc = activeV.accounts[activeV.activeAccountIndex];
             return { result: [acc.address] };
           }
           return { result: [] };
         }
 
         case "eth_requestAccounts": {
-          if (!activeVault) {
+          if (!activeV) {
             throw new Error("KayWallet is locked. Please unlock the extension to connect.");
           }
-          const activeAcc = activeVault.accounts[activeVault.activeAccountIndex];
+          const activeAcc = activeV.accounts[activeV.activeAccountIndex];
 
           // Check existing permission
           const permissions = await StorageService.getDAppPermissions();
@@ -221,9 +451,24 @@ export default defineBackground(() => {
         }
 
         case "personal_sign": {
-          if (!activeVault) throw new Error("Wallet is locked");
-          const activeAcc = activeVault.accounts[activeVault.activeAccountIndex];
-          const credential = activeVault.mnemonic || activeVault.privateKeys?.[activeAcc.address];
+          if (!activeV) throw new Error("Wallet is locked");
+          let activeAcc = activeV.accounts[activeV.activeAccountIndex];
+          const reqAddress = params[1];
+          if (reqAddress) {
+            const fromLower = (reqAddress as string).toLowerCase();
+            const matched = activeV.accounts.find(
+              (a) =>
+                a.address.toLowerCase() === fromLower ||
+                a.ownerAddress?.toLowerCase() === fromLower
+            );
+            if (matched) activeAcc = matched;
+          }
+
+          const credential =
+            activeV.mnemonic ||
+            activeV.privateKeys?.[activeAcc.address] ||
+            activeV.privateKeys?.[activeAcc.ownerAddress] ||
+            (activeV.privateKeys ? Object.values(activeV.privateKeys)[0] : null);
           if (!credential) throw new Error("Credential not available");
 
           const owner = getOwnerAccount(credential, activeAcc.index);
@@ -238,42 +483,67 @@ export default defineBackground(() => {
         }
 
         case "eth_sendTransaction": {
-          if (!activeVault) throw new Error("Wallet is locked");
-          const activeAcc = activeVault.accounts[activeVault.activeAccountIndex];
-          const credential = activeVault.mnemonic || activeVault.privateKeys?.[activeAcc.address];
+          if (!activeV) throw new Error("Wallet is locked");
+          const txParams = params[0];
+          let activeAcc = activeV.accounts[activeV.activeAccountIndex];
+
+          // If txParams specifies 'from', match the designated account
+          if (txParams?.from) {
+            const fromLower = (txParams.from as string).toLowerCase();
+            const matched = activeV.accounts.find(
+              (a) =>
+                a.address.toLowerCase() === fromLower ||
+                a.ownerAddress?.toLowerCase() === fromLower ||
+                a.smartAccountAddress?.toLowerCase() === fromLower
+            );
+            if (matched) {
+              activeAcc = matched;
+            }
+          }
+
+          const credential =
+            activeV.mnemonic ||
+            activeV.privateKeys?.[activeAcc.address] ||
+            activeV.privateKeys?.[activeAcc.ownerAddress] ||
+            (activeV.privateKeys ? Object.values(activeV.privateKeys)[0] : null);
           if (!credential) throw new Error("Credential not available");
 
           const owner = getOwnerAccount(credential, activeAcc.index);
-          const txParams = params[0];
           const to = txParams.to as Address;
           const value = txParams.value ? BigInt(txParams.value) : 0n;
           const data = (txParams.data || "0x") as Hex;
 
-          const userOpService = new UserOpService(network);
-          const userOp = await userOpService.buildUserOp(
-            activeAcc.address as Address,
-            owner.address,
+          // Direct standard Ethereum transaction execution via Sepolia JSON-RPC (User pays gas)
+          const walletClient = createWalletClient({
+            account: owner,
+            chain: {
+              id: network.chainId,
+              name: network.name,
+              nativeCurrency: network.nativeCurrency,
+              rpcUrls: {
+                default: { http: [network.rpcUrl] },
+              },
+            },
+            transport: http(network.rpcUrl),
+          });
+
+          const txHash = await walletClient.sendTransaction({
             to,
             value,
             data,
-            BigInt(activeAcc.salt || "0")
-          );
-
-          // Sign UserOp Hash
-          const userOpHash = userOpService.computeUserOpHash(userOp);
-          userOp.signature = await owner.signMessage({
-            message: { raw: userOpHash },
           });
 
-          // Submit to bundler
-          const sentUserOpHash = await userOpService.sendUserOperation(userOp);
+          // Determine transaction type
+          const isClaim = to.toLowerCase() === (network.kavTokenReward || "").toLowerCase();
+          const isToken = data.startsWith("0xa9059cbb");
+          const txType = isClaim ? "reward_claim" : isToken ? "send_token" : value > 0n ? "send_eth" : "contract_call";
 
           // Save pending transaction
           await StorageService.addTransaction({
-            hash: sentUserOpHash,
-            userOpHash: sentUserOpHash,
-            type: "contract_call",
-            from: activeAcc.address,
+            hash: txHash,
+            userOpHash: txHash,
+            type: txType,
+            from: owner.address,
             to,
             value: value.toString(),
             timestamp: Date.now(),
@@ -281,40 +551,91 @@ export default defineBackground(() => {
             chainId: network.chainId,
           });
 
-          return { result: sentUserOpHash };
+          // Poll receipt in background and update to confirmed
+          const publicClient = createPublicClient({
+            transport: http(network.rpcUrl),
+          });
+
+          publicClient.waitForTransactionReceipt({ hash: txHash }).then(async (receipt) => {
+            await StorageService.updateTransactionStatus(
+              txHash,
+              receipt.status === "success" ? "confirmed" : "failed",
+              txHash
+            );
+          }).catch((err) => {
+            console.warn("Background receipt poll error:", err);
+          });
+
+          return { result: txHash };
+        }
+
+        case "eth_signTypedData":
+        case "eth_signTypedData_v4": {
+          if (!activeV) throw new Error("Wallet is locked");
+          let activeAcc = activeV.accounts[activeV.activeAccountIndex];
+          const reqAddress = params[0];
+          if (reqAddress && typeof reqAddress === "string") {
+            const fromLower = reqAddress.toLowerCase();
+            const matched = activeV.accounts.find(
+              (a) =>
+                a.address.toLowerCase() === fromLower ||
+                a.ownerAddress?.toLowerCase() === fromLower
+            );
+            if (matched) activeAcc = matched;
+          }
+
+          const credential =
+            activeV.mnemonic ||
+            activeV.privateKeys?.[activeAcc.address] ||
+            activeV.privateKeys?.[activeAcc.ownerAddress] ||
+            (activeV.privateKeys ? Object.values(activeV.privateKeys)[0] : null);
+          if (!credential) throw new Error("Credential not available");
+
+          const owner = getOwnerAccount(credential, activeAcc.index);
+          const rawTypedData = typeof params[1] === "string" ? JSON.parse(params[1]) : params[1];
+
+          const signature = await owner.signTypedData({
+            domain: rawTypedData.domain,
+            types: rawTypedData.types,
+            primaryType: rawTypedData.primaryType,
+            message: rawTypedData.message,
+          });
+
+          return { result: signature };
         }
 
         case "wallet_switchEthereumChain": {
           const targetChainIdHex = params[0]?.chainId;
           const targetChainId = parseInt(targetChainIdHex, 16);
 
-          if (!settings.networks[targetChainId]) {
-            throw new Error(`Chain ID ${targetChainId} not configured in KayWallet`);
+          if (targetChainId === 11155111 || targetChainIdHex === "0xaa36a7") {
+            return { result: null };
           }
 
-          await StorageService.updateSettings({ activeChainId: targetChainId });
-
-          // Broadcast chain change to tabs
-          chrome.tabs.query({}, (tabs) => {
-            tabs.forEach((tab) => {
-              if (tab.id) {
-                chrome.tabs.sendMessage(tab.id, {
-                  type: "KAYWALLET_EVENT",
-                  event: "chainChanged",
-                  data: targetChainIdHex,
-                }).catch(() => {});
-              }
-            });
-          });
-
-          return { result: null };
+          throw new Error(`KayWallet operates exclusively on Ethereum Sepolia (Chain ID 11155111). Network ${targetChainIdHex} is not supported.`);
         }
 
-        default:
-          throw new Error(`Unsupported RPC method: ${method}`);
+        default: {
+          // Forward all standard Ethereum JSON-RPC queries to the Sepolia RPC
+          const rpcRes = await fetch(network.rpcUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: payload.id || 1,
+              method,
+              params: params || [],
+            }),
+          });
+          const rpcData = await rpcRes.json();
+          if (rpcData.error) {
+            return { error: rpcData.error };
+          }
+          return { result: rpcData.result };
+        }
       }
     } catch (err: any) {
-      return { error: { message: err.message || "RPC Error" } };
+      return { error: { code: -32603, message: err.message || "Internal RPC Error" } };
     }
   }
 });

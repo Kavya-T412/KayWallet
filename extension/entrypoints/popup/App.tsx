@@ -6,10 +6,11 @@ import { CreateWallet } from "../../src/pages/CreateWallet";
 import { VerifyMnemonic } from "../../src/pages/VerifyMnemonic";
 import { ImportWallet } from "../../src/pages/ImportWallet";
 import { Unlock } from "../../src/pages/Unlock";
-import { Dashboard } from "../../src/pages/Dashboard";
+import { Dashboard, TokenItem } from "../../src/pages/Dashboard";
 import { SendPage } from "../../src/pages/Send";
 import { Receive } from "../../src/pages/Receive";
 import { BatchSend } from "../../src/pages/BatchSend";
+import { AddToken } from "../../src/pages/AddToken";
 import { Activity } from "../../src/pages/Activity";
 import { SecurityDashboard } from "../../src/pages/SecurityDashboard";
 import { DApps } from "../../src/pages/DApps";
@@ -17,15 +18,24 @@ import { Settings } from "../../src/pages/Settings";
 import {
   StorageService,
   SEPOLIA_CONFIG,
-  HARDHAT_CONFIG,
   NetworkConfig,
   StoredTransaction,
   DAppPermission,
 } from "../../src/services/storageService";
+import { VerificationService, REWARD_ABI } from "../../src/services/verificationService";
 import { AccountManager } from "../../src/wallet/accountManager";
-import { UserOpService, ERC20_ABI } from "../../src/wallet/userOpService";
-import { getOwnerAccount, decryptVault } from "../../src/security/cryptoVault";
-import { type Address, type Hex, parseEther, parseUnits, formatUnits, encodeFunctionData } from "viem";
+import { ERC20_ABI } from "../../src/wallet/userOpService";
+import { decryptVault } from "../../src/security/cryptoVault";
+import {
+  createPublicClient,
+  http,
+  type Address,
+  type Hex,
+  parseEther,
+  parseUnits,
+  formatUnits,
+  encodeFunctionData,
+} from "viem";
 
 export const App: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -43,7 +53,6 @@ export const App: React.FC = () => {
   const [network, setNetwork] = useState<NetworkConfig>(SEPOLIA_CONFIG);
   const [allNetworks, setAllNetworks] = useState<Record<number, NetworkConfig>>({
     11155111: SEPOLIA_CONFIG,
-    31337: HARDHAT_CONFIG,
   });
 
   // UI Navigation Flow
@@ -51,7 +60,9 @@ export const App: React.FC = () => {
     "welcome" | "create" | "verify" | "import" | "unlock" | "main"
   >("welcome");
   const [currentTab, setCurrentTab] = useState<TabType>("wallet");
-  const [subView, setSubView] = useState<"send" | "receive" | "batch" | null>(null);
+  const [settingsTab, setSettingsTab] = useState<"network" | "accounts" | "export">("network");
+  const [subView, setSubView] = useState<"send" | "receive" | "batch" | "addToken" | null>(null);
+  const [sendDefaultToken, setSendDefaultToken] = useState<string | undefined>(undefined);
 
   // Setup state for new wallet creation
   const [pendingMnemonic, setPendingMnemonic] = useState("");
@@ -59,13 +70,17 @@ export const App: React.FC = () => {
 
   // Blockchain balances & stats
   const [ethBalance, setEthBalance] = useState<bigint>(0n);
-  const [tokenBalances, setTokenBalances] = useState<
-    { symbol: string; balance: string; address: string; decimals: number }[]
-  >([]);
+  const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [isDeployed, setIsDeployed] = useState(false);
   const [transactions, setTransactions] = useState<StoredTransaction[]>([]);
   const [dappPermissions, setDappPermissions] = useState<DAppPermission[]>([]);
   const [autoLockMinutes, setAutoLockMinutes] = useState(15);
+
+  // Reward System State
+  const [rewardStatus, setRewardStatus] = useState<
+    "unclaimed" | "verifying" | "verified" | "processing" | "received" | "failed"
+  >("unclaimed");
+  const [rewardTxHash, setRewardTxHash] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     initWalletState();
@@ -108,9 +123,10 @@ export const App: React.FC = () => {
   const loadAccountData = async () => {
     if (!activeAccount) return;
     const accountMgr = new AccountManager(network);
+    const client = createPublicClient({ transport: http(network.rpcUrl) });
 
     try {
-      // 1. Balance
+      // 1. ETH Balance
       const bal = await accountMgr.getBalance(activeAccount.address as Address);
       setEthBalance(bal);
 
@@ -125,6 +141,89 @@ export const App: React.FC = () => {
       // 4. DApp permissions
       const perms = await StorageService.getDAppPermissions();
       setDappPermissions(perms);
+
+      // 5. Token balances: Native KAY + Custom Tokens
+      const tokenList: TokenItem[] = [];
+
+      // KavToken (KAY)
+      if (network.kavToken) {
+        try {
+          const rawKayBal = await client.readContract({
+            address: network.kavToken as Address,
+            abi: ERC20_ABI,
+            functionName: "balanceOf",
+            args: [activeAccount.address as Address],
+          });
+          tokenList.push({
+            symbol: "KAY",
+            name: "KavToken",
+            balance: formatUnits(rawKayBal as bigint, 18),
+            address: network.kavToken,
+            decimals: 18,
+            isCustom: false,
+          });
+        } catch (e) {
+          console.warn("Failed to load KAY balance:", e);
+          tokenList.push({
+            symbol: "KAY",
+            name: "KavToken",
+            balance: "0.0",
+            address: network.kavToken,
+            decimals: 18,
+            isCustom: false,
+          });
+        }
+      }
+
+      // Custom Tokens from storage
+      const customTokens = await StorageService.getCustomTokens(network.chainId);
+      for (const ct of customTokens) {
+        try {
+          const rawBal = await client.readContract({
+            address: ct.address as Address,
+            abi: ERC20_ABI,
+            functionName: "balanceOf",
+            args: [activeAccount.address as Address],
+          });
+          tokenList.push({
+            symbol: ct.symbol,
+            name: ct.name,
+            balance: formatUnits(rawBal as bigint, ct.decimals),
+            address: ct.address,
+            decimals: ct.decimals,
+            isCustom: true,
+          });
+        } catch (e) {
+          console.warn(`Failed to load balance for token ${ct.symbol}:`, e);
+          tokenList.push({
+            symbol: ct.symbol,
+            name: ct.name,
+            balance: "0.0",
+            address: ct.address,
+            decimals: ct.decimals,
+            isCustom: true,
+          });
+        }
+      }
+
+      setTokens(tokenList);
+
+      // 6. Check Welcome Reward Claim Status
+      if (network.kavTokenReward) {
+        try {
+          const hasClaimed = await VerificationService.checkHasClaimed(
+            network,
+            activeAccount.address as Address
+          );
+          if (hasClaimed) {
+            setRewardStatus("received");
+          } else if (rewardStatus !== "processing" && rewardStatus !== "verifying") {
+            setRewardStatus("unclaimed");
+          }
+        } catch (e) {
+          console.warn("Failed checking reward status:", e);
+        }
+      }
     } catch (err) {
       console.warn("Failed loading account data:", err);
     }
@@ -209,14 +308,10 @@ export const App: React.FC = () => {
     amount: string;
     tokenAddress?: string;
     decimals: number;
+    tokenSymbol?: string;
   }) => {
     if (!activeAccount) throw new Error("No active account");
 
-    const enc = await StorageService.getEncryptedVault();
-    if (!enc) throw new Error("Vault not found");
-
-    // Fetch credential from background or vault
-    const userOpService = new UserOpService(network);
     const isToken = !!params.tokenAddress;
     const value = isToken ? 0n : parseEther(params.amount);
     const dest = (isToken ? params.tokenAddress : params.recipient) as Address;
@@ -250,7 +345,7 @@ export const App: React.FC = () => {
     }
 
     // Refresh balances
-    loadAccountData();
+    await loadAccountData();
 
     return {
       txHash: res.result,
@@ -260,40 +355,110 @@ export const App: React.FC = () => {
 
   const handleExecuteBatch = async (items: { recipient: string; amount: string }[]) => {
     if (!activeAccount) throw new Error("No active account");
+    let lastHash = "";
+    for (const it of items) {
+      const res = await handleExecuteSend({
+        recipient: it.recipient,
+        amount: it.amount,
+        decimals: 18,
+        tokenSymbol: "ETH",
+      });
+      lastHash = res.txHash;
+    }
+    await loadAccountData();
+    return { txHash: lastHash };
+  };
 
-    const dests = items.map((it) => it.recipient as Address);
-    const values = items.map((it) => parseEther(it.amount));
-    const funcs = items.map(() => "0x" as Hex);
+  // --- REWARD CLAIM HANDLER ---
+  const handleClaimReward = async () => {
+    if (!activeAccount || !network.kavTokenReward) return;
+    try {
+      setRewardStatus("verifying");
+      // 1. Authorize eligibility and generate verification voucher
+      const voucher = await VerificationService.authorizeRewardClaim(
+        network,
+        activeAccount.address as Address
+      );
+      setRewardStatus("verified");
 
-    const userOpService = new UserOpService(network);
-    const userOp = await userOpService.buildBatchUserOp(
-      activeAccount.address as Address,
-      activeAccount.ownerAddress as Address,
-      dests,
-      values,
-      funcs,
-      BigInt(activeAccount.salt || "0")
-    );
+      // 2. Submit claim transaction directly on Sepolia (User pays gas)
+      setRewardStatus("processing");
+      const funcData = encodeFunctionData({
+        abi: REWARD_ABI,
+        functionName: "claimReward",
+        args: [voucher.amount, voucher.expiry, voucher.nonce, voucher.signature],
+      });
 
-    const res = await chrome.runtime.sendMessage({
-      type: "KAYWALLET_RPC_REQUEST",
-      origin: "kaywallet-internal",
-      payload: {
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: activeAccount.address,
-            to: dests[0],
-            value: values[0].toString(),
-            data: "0x",
-          },
-        ],
-      },
-    });
+      const res = await chrome.runtime.sendMessage({
+        type: "KAYWALLET_RPC_REQUEST",
+        origin: "kaywallet-internal",
+        payload: {
+          method: "eth_sendTransaction",
+          params: [
+            {
+              from: activeAccount.address,
+              to: network.kavTokenReward,
+              value: "0",
+              data: funcData,
+            },
+          ],
+        },
+      });
 
-    if (res.error) throw new Error(res.error.message);
-    loadAccountData();
-    return { txHash: res.result };
+      if (res.error) {
+        throw new Error(res.error.message);
+      }
+
+      const txHash = res.result;
+      setRewardTxHash(txHash);
+      setRewardStatus("received");
+
+      // Record transaction
+      await StorageService.addTransaction({
+        hash: txHash,
+        userOpHash: txHash,
+        type: "reward_claim",
+        from: network.kavTokenReward,
+        to: activeAccount.address,
+        value: "10000000000000000000",
+        tokenSymbol: "KAY",
+        tokenDecimals: 18,
+        timestamp: Date.now(),
+        status: "confirmed",
+        chainId: network.chainId,
+      });
+
+      await loadAccountData();
+    } catch (err: any) {
+      console.error("Reward claim failed:", err);
+      const msg = err?.message || String(err) || "";
+      if (
+        msg.includes("insufficient funds") ||
+        msg.toLowerCase().includes("balance") ||
+        msg.includes("exceeds allowance")
+      ) {
+        alert("Insufficient Sepolia ETH for gas. Please fund your wallet address with Sepolia ETH first to claim rewards.");
+      } else {
+        alert(`Reward claim failed: ${msg}`);
+      }
+      setRewardStatus("unclaimed");
+    }
+  };
+
+  // --- SWAP INTEGRATION HANDLER ---
+  const handleSwap = () => {
+    const swapUrl = "https://kayswapp.netlify.app/";
+    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+      chrome.tabs.create({ url: swapUrl });
+    } else {
+      window.open(swapUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  // --- TOKEN REMOVAL HANDLER ---
+  const handleRemoveToken = async (tokenAddress: string) => {
+    await StorageService.removeCustomToken(network.chainId, tokenAddress);
+    await loadAccountData();
   };
 
   // --- SECURITY POLICY HANDLERS ---
@@ -306,7 +471,6 @@ export const App: React.FC = () => {
     singleLimit: string;
     dailyLimit: string;
   }) => {
-    // In production, execute against SpendingLimitModule contract
     console.log("Saving spending limit:", token, singleLimit, dailyLimit);
   };
 
@@ -336,33 +500,81 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSwitchAccount = (index: number) => {
+  const handleSwitchAccount = async (index: number) => {
     if (accounts[index]) {
       setActiveAccount(accounts[index]);
+      try {
+        const res = await chrome.runtime.sendMessage({
+          type: "SWITCH_ACCOUNT",
+          index,
+        });
+        if (res && res.success) {
+          setActiveAccount(res.activeAccount);
+        }
+      } catch (e) {
+        console.warn("Failed to notify background about switch account:", e);
+      }
     }
   };
 
   const handleAddAccount = async () => {
-    const accountMgr = new AccountManager(network);
-    const nextIndex = accounts.length;
-    const nextSalt = BigInt(nextIndex);
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "ADD_ACCOUNT",
+      });
+      if (res && res.success) {
+        setAccounts(res.accounts);
+        setActiveAccount(res.account);
+      } else {
+        alert("Failed to add account: " + (res?.error || "Unknown error"));
+      }
+    } catch (err: any) {
+      alert("Failed to create new account: " + err.message);
+    }
+  };
 
-    const newSmartAddress = await accountMgr.computeAccountAddress(
-      activeAccount!.ownerAddress as Address,
-      nextSalt
-    );
-
-    const newAcc = {
-      address: newSmartAddress,
-      ownerAddress: activeAccount!.ownerAddress,
-      index: nextIndex,
-      name: `Smart Account ${nextIndex + 1}`,
-      salt: nextSalt.toString(),
-    };
-
-    const updated = [...accounts, newAcc];
-    setAccounts(updated);
-    setActiveAccount(newAcc);
+  const handleRenameAccount = async (index: number, newName: string, address?: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "RENAME_ACCOUNT",
+        index,
+        address: address || activeAccount?.address,
+        name: trimmed,
+      });
+      if (res?.success) {
+        if (res.updatedAccounts && Array.isArray(res.updatedAccounts)) {
+          setAccounts(res.updatedAccounts);
+          const currentActive = res.updatedAccounts.find(
+            (a: any) =>
+              (address && a.address.toLowerCase() === address.toLowerCase()) ||
+              a.index === index ||
+              (activeAccount && a.address.toLowerCase() === activeAccount.address.toLowerCase())
+          );
+          if (currentActive) {
+            setActiveAccount(currentActive);
+          }
+        } else {
+          setAccounts((prev) =>
+            prev.map((acc, i) =>
+              i === index || (address && acc.address.toLowerCase() === address.toLowerCase())
+                ? { ...acc, name: trimmed }
+                : acc
+            )
+          );
+          if (
+            activeAccount &&
+            (activeAccount.index === index ||
+              (address && activeAccount.address.toLowerCase() === address.toLowerCase()))
+          ) {
+            setActiveAccount((prev) => (prev ? { ...prev, name: trimmed } : null));
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to rename account:", err);
+    }
   };
 
   const handleExportSecret = async (password: string): Promise<string> => {
@@ -381,8 +593,8 @@ export const App: React.FC = () => {
   // RENDER ROUTING
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full bg-background text-primary">
-        <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+      <div className="flex items-center justify-center h-full bg-[#1A163B] text-[#FF653F]">
+        <div className="w-8 h-8 rounded-full border-2 border-[#FF653F] border-t-transparent animate-spin" />
       </div>
     );
   }
@@ -438,9 +650,14 @@ export const App: React.FC = () => {
     return (
       <SendPage
         network={network}
+        userAddress={activeAccount?.address}
         ethBalance={ethBalance}
-        tokenBalances={tokenBalances}
-        onBack={() => setSubView(null)}
+        tokens={tokens}
+        defaultTokenAddress={sendDefaultToken}
+        onBack={() => {
+          setSendDefaultToken(undefined);
+          setSubView(null);
+        }}
         onExecuteSend={handleExecuteSend}
       />
     );
@@ -462,20 +679,38 @@ export const App: React.FC = () => {
       <Receive
         account={activeAccount!}
         network={network}
-        isDeployed={isDeployed}
         onBack={() => setSubView(null)}
       />
     );
   }
 
+  if (subView === "addToken") {
+    return (
+      <AddToken
+        network={network}
+        onBack={() => setSubView(null)}
+        onTokenAdded={async () => {
+          setSubView(null);
+          await loadAccountData();
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="flex flex-col h-full bg-background select-none overflow-hidden">
+    <div className="flex flex-col h-full bg-[#1A163B] select-none overflow-hidden">
       <Navbar
         network={network}
         account={activeAccount}
         onLock={handleLock}
-        onOpenNetworks={() => setCurrentTab("settings")}
-        onOpenAccounts={() => setCurrentTab("settings")}
+        onOpenNetworks={() => {
+          setSettingsTab("network");
+          setCurrentTab("settings");
+        }}
+        onOpenAccounts={() => {
+          setSettingsTab("accounts");
+          setCurrentTab("settings");
+        }}
       />
 
       <main className="flex-1 overflow-y-auto">
@@ -484,18 +719,31 @@ export const App: React.FC = () => {
             account={activeAccount!}
             network={network}
             ethBalance={ethBalance}
-            tokenBalances={tokenBalances}
-            isDeployed={isDeployed}
+            tokens={tokens}
+            recentTransactions={transactions}
+            rewardStatus={rewardStatus}
+            rewardTxHash={rewardTxHash}
             onRefresh={loadAccountData}
-            onSend={() => setSubView("send")}
+            onSend={(defaultToken) => {
+              setSendDefaultToken(defaultToken);
+              setSubView("send");
+            }}
             onReceive={() => setSubView("receive")}
-            onBatchSend={() => setSubView("batch")}
-            onSecurity={() => setCurrentTab("security")}
+            onSwap={handleSwap}
+            onAddToken={() => setSubView("addToken")}
+            onRemoveToken={handleRemoveToken}
+            onClaimReward={handleClaimReward}
+            onOpenTransactionDetails={() => setCurrentTab("activity")}
+            onRenameAccount={handleRenameAccount}
           />
         )}
 
         {currentTab === "activity" && (
-          <Activity transactions={transactions} network={network} />
+          <Activity
+            transactions={transactions}
+            network={network}
+            account={activeAccount!}
+          />
         )}
 
         {currentTab === "security" && (
@@ -530,6 +778,8 @@ export const App: React.FC = () => {
             onSwitchAccount={handleSwitchAccount}
             onAddAccount={handleAddAccount}
             onExportSecret={handleExportSecret}
+            onRenameAccount={handleRenameAccount}
+            initialTab={settingsTab}
           />
         )}
       </main>

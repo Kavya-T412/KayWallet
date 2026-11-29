@@ -1,7 +1,7 @@
 # KayWallet Smart Contracts & ERC-4337 Architecture
 
 ## Overview
-KayWallet implements an ERC-4337 (v0.7) Account Abstraction smart contract wallet architecture. The contracts are written in Solidity `^0.8.28`, compiled for the `cancun` EVM target, and use OpenZeppelin Contracts v5.x along with canonical `@account-abstraction/contracts` v0.7.
+KayWallet implements an ERC-4337 (v0.7) Account Abstraction smart contract wallet architecture on Ethereum Sepolia. The contracts are written in Solidity `^0.8.28`, compiled for the `cancun` EVM target, and use OpenZeppelin Contracts v5.x along with canonical `@account-abstraction/contracts` v0.7.
 
 ---
 
@@ -59,6 +59,35 @@ Enforces limits on transfers of native ETH (`address(0)`) and ERC-20 tokens.
 
 ### 1.5 `BatchExecutionModule.sol`
 Helper module for executing validated atomic multi-target transactions on behalf of the smart account.
+
+### 1.6 `KavToken.sol` (KAY)
+Native project ERC-20 token deployed on Ethereum Sepolia.
+- **Token Specifications**:
+  - Name: `KavToken`
+  - Symbol: `KAY`
+  - Decimals: `18`
+  - Standard: OpenZeppelin ERC-20 + Ownable
+- **Controlled Minting**:
+  - Token minting is restricted strictly to the contract owner and the authorized `rewardContract`.
+  - Functions:
+    - `setRewardContract(address _rewardContract)`: Restricted to token owner.
+    - `mint(address to, uint256 amount)`: Restricted to owner or `rewardContract`.
+
+### 1.7 `KavTokenReward.sol`
+Verified welcome reward distributor issuing 10 KAY tokens to eligible smart contract wallets.
+- **Voucher Verification**:
+  - Requires an authorized off-chain ECDSA signature from the trusted `verificationSigner`.
+  - Cryptographically binds:
+    - `userAddress`: The calling smart account address.
+    - `amount`: Exactly $10 \times 10^{18}$ wei (10 KAY).
+    - `chainId`: Sepolia (`11155111`).
+    - `contractAddress`: `KavTokenReward` address.
+    - `expiry`: Timestamp after which voucher becomes invalid.
+    - `nonce`: Unique 32-byte cryptographic random nonce.
+- **Security Protections**:
+  - `isNonceUsed[nonce]`: Replay attack protection preventing reuse of vouchers.
+  - `hasClaimed[user]`: One-time claim guarantee per smart wallet address.
+  - Sender binding: Reverts if the caller is not the user specified in the voucher.
 
 ---
 

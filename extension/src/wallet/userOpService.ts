@@ -122,6 +122,13 @@ export const ERC20_ABI = [
     outputs: [{ name: "", type: "string" }],
     stateMutability: "view",
   },
+  {
+    type: "function",
+    name: "name",
+    inputs: [],
+    outputs: [{ name: "", type: "string" }],
+    stateMutability: "view",
+  },
 ] as const;
 
 export interface PackedUserOp {
@@ -134,6 +141,16 @@ export interface PackedUserOp {
   gasFees: Hex;
   paymasterAndData: Hex;
   signature: Hex;
+  factory?: Address;
+  factoryData?: Hex;
+  verificationGasLimit?: bigint;
+  callGasLimit?: bigint;
+  maxPriorityFeePerGas?: bigint;
+  maxFeePerGas?: bigint;
+  paymaster?: Address;
+  paymasterVerificationGasLimit?: bigint;
+  paymasterPostOpGasLimit?: bigint;
+  paymasterData?: Hex;
 }
 
 export interface UserOpReceipt {
@@ -176,6 +193,19 @@ export class UserOpService {
   }
 
   /**
+   * Unpack gas limits for EntryPoint v0.7
+   */
+  static unpackGasLimits(accountGasLimits: Hex): { verificationGasLimit: bigint; callGasLimit: bigint } {
+    const raw = accountGasLimits.startsWith("0x") ? accountGasLimits.slice(2) : accountGasLimits;
+    const vglHex = "0x" + (raw.slice(0, 32) || "0");
+    const cglHex = "0x" + (raw.slice(32, 64) || "0");
+    return {
+      verificationGasLimit: BigInt(vglHex),
+      callGasLimit: BigInt(cglHex),
+    };
+  }
+
+  /**
    * Pack gas fees for EntryPoint v0.7 (maxPriorityFeePerGas 16 bytes || maxFeePerGas 16 bytes)
    */
   static packGasFees(maxPriorityFeePerGas: bigint, maxFeePerGas: bigint): Hex {
@@ -183,6 +213,52 @@ export class UserOpService {
       pad(toHex(maxPriorityFeePerGas), { size: 16 }),
       pad(toHex(maxFeePerGas), { size: 16 }),
     ]);
+  }
+
+  /**
+   * Unpack gas fees for EntryPoint v0.7
+   */
+  static unpackGasFees(gasFees: Hex): { maxPriorityFeePerGas: bigint; maxFeePerGas: bigint } {
+    const raw = gasFees.startsWith("0x") ? gasFees.slice(2) : gasFees;
+    const mpfHex = "0x" + (raw.slice(0, 32) || "0");
+    const mfHex = "0x" + (raw.slice(32, 64) || "0");
+    return {
+      maxPriorityFeePerGas: BigInt(mpfHex),
+      maxFeePerGas: BigInt(mfHex),
+    };
+  }
+
+  /**
+   * Query live gas prices from Bundler
+   */
+  async getUserOpGasPrice(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
+    if (this.network.bundlerUrl) {
+      try {
+        const res = await fetch(this.network.bundlerUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "pimlico_getUserOperationGasPrice",
+            params: [],
+          }),
+        });
+        const data = await res.json();
+        if (data.result?.standard) {
+          return {
+            maxFeePerGas: BigInt(data.result.standard.maxFeePerGas),
+            maxPriorityFeePerGas: BigInt(data.result.standard.maxPriorityFeePerGas),
+          };
+        }
+      } catch (err) {
+        console.warn("Could not query bundler gas prices:", err);
+      }
+    }
+    return {
+      maxFeePerGas: 2000000000n, // 2 gwei fallback
+      maxPriorityFeePerGas: 1000000000n, // 1 gwei fallback
+    };
   }
 
   /**
@@ -214,9 +290,32 @@ export class UserOpService {
     salt = 0n
   ): Promise<PackedUserOp> {
     const isDeployed = await this.accountManager.isAccountDeployed(accountAddress);
-    const initCode = isDeployed
-      ? "0x"
-      : this.accountManager.getAccountInitCode(ownerAddress, salt);
+    let initCode: Hex = "0x";
+    let factory: Address | undefined;
+    let factoryData: Hex | undefined;
+
+    if (!isDeployed) {
+      factory = (this.network.factory || "") as Address;
+      const FACTORY_ABI = [
+        {
+          type: "function",
+          name: "createAccount",
+          inputs: [
+            { name: "owner", type: "address" },
+            { name: "salt", type: "uint256" },
+          ],
+          outputs: [{ name: "ret", type: "address" }],
+          stateMutability: "nonpayable",
+        },
+      ] as const;
+
+      factoryData = encodeFunctionData({
+        abi: FACTORY_ABI,
+        functionName: "createAccount",
+        args: [ownerAddress, salt],
+      });
+      initCode = concat([factory, factoryData]);
+    }
 
     const callData = encodeFunctionData({
       abi: SMART_ACCOUNT_ABI,
@@ -225,13 +324,11 @@ export class UserOpService {
     });
 
     const nonce = await this.getNonce(accountAddress);
+    const gasPrices = await this.getUserOpGasPrice();
 
-    // Default safe gas limits
-    const verificationGasLimit = 150000n;
+    const verificationGasLimit = isDeployed ? 100000n : 250000n;
     const callGasLimit = 150000n;
-    const preVerificationGas = 60000n;
-    const maxFeePerGas = 2000000000n; // 2 gwei
-    const maxPriorityFeePerGas = 1000000000n; // 1 gwei
+    const preVerificationGas = 65000n;
 
     return {
       sender: accountAddress,
@@ -240,9 +337,15 @@ export class UserOpService {
       callData,
       accountGasLimits: UserOpService.packGasLimits(verificationGasLimit, callGasLimit),
       preVerificationGas,
-      gasFees: UserOpService.packGasFees(maxPriorityFeePerGas, maxFeePerGas),
+      gasFees: UserOpService.packGasFees(gasPrices.maxPriorityFeePerGas, gasPrices.maxFeePerGas),
       paymasterAndData: "0x",
       signature: "0x",
+      factory,
+      factoryData,
+      verificationGasLimit,
+      callGasLimit,
+      maxPriorityFeePerGas: gasPrices.maxPriorityFeePerGas,
+      maxFeePerGas: gasPrices.maxFeePerGas,
     };
   }
 
@@ -258,9 +361,32 @@ export class UserOpService {
     salt = 0n
   ): Promise<PackedUserOp> {
     const isDeployed = await this.accountManager.isAccountDeployed(accountAddress);
-    const initCode = isDeployed
-      ? "0x"
-      : this.accountManager.getAccountInitCode(ownerAddress, salt);
+    let initCode: Hex = "0x";
+    let factory: Address | undefined;
+    let factoryData: Hex | undefined;
+
+    if (!isDeployed) {
+      factory = (this.network.factory || "") as Address;
+      const FACTORY_ABI = [
+        {
+          type: "function",
+          name: "createAccount",
+          inputs: [
+            { name: "owner", type: "address" },
+            { name: "salt", type: "uint256" },
+          ],
+          outputs: [{ name: "ret", type: "address" }],
+          stateMutability: "nonpayable",
+        },
+      ] as const;
+
+      factoryData = encodeFunctionData({
+        abi: FACTORY_ABI,
+        functionName: "createAccount",
+        args: [ownerAddress, salt],
+      });
+      initCode = concat([factory, factoryData]);
+    }
 
     const callData = encodeFunctionData({
       abi: SMART_ACCOUNT_ABI,
@@ -270,44 +396,160 @@ export class UserOpService {
 
     const nonce = await this.getNonce(accountAddress);
     const gasMultiplier = BigInt(Math.max(1, dests.length));
+    const gasPrices = await this.getUserOpGasPrice();
+
+    const verificationGasLimit = isDeployed ? 120000n * gasMultiplier : 250000n + (50000n * gasMultiplier);
+    const callGasLimit = 150000n * gasMultiplier;
+    const preVerificationGas = 80000n;
 
     return {
       sender: accountAddress,
       nonce,
       initCode,
       callData,
-      accountGasLimits: UserOpService.packGasLimits(150000n * gasMultiplier, 150000n * gasMultiplier),
-      preVerificationGas: 80000n,
-      gasFees: UserOpService.packGasFees(1000000000n, 2000000000n),
+      accountGasLimits: UserOpService.packGasLimits(verificationGasLimit, callGasLimit),
+      preVerificationGas,
+      gasFees: UserOpService.packGasFees(gasPrices.maxPriorityFeePerGas, gasPrices.maxFeePerGas),
       paymasterAndData: "0x",
       signature: "0x",
+      factory,
+      factoryData,
+      verificationGasLimit,
+      callGasLimit,
+      maxPriorityFeePerGas: gasPrices.maxPriorityFeePerGas,
+      maxFeePerGas: gasPrices.maxFeePerGas,
     };
+  }
+
+  /**
+   * Request paymaster sponsorship from Pimlico / Paymaster service
+   */
+  async sponsorUserOperation(userOp: PackedUserOp): Promise<PackedUserOp> {
+    if (!this.network.paymasterUrl) return userOp;
+    try {
+      const gasLimits = UserOpService.unpackGasLimits(userOp.accountGasLimits);
+      const gasFees = UserOpService.unpackGasFees(userOp.gasFees);
+
+      const dummySignature = "0xfffffffffffffffffffffffffffffff0000000000000000000000000000000007aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1c" as Hex;
+
+      const rpcOp: any = {
+        sender: userOp.sender,
+        nonce: toHex(userOp.nonce),
+        callData: userOp.callData,
+        callGasLimit: toHex(userOp.callGasLimit ?? gasLimits.callGasLimit),
+        verificationGasLimit: toHex(userOp.verificationGasLimit ?? gasLimits.verificationGasLimit),
+        preVerificationGas: toHex(userOp.preVerificationGas),
+        maxFeePerGas: toHex(userOp.maxFeePerGas ?? gasFees.maxFeePerGas),
+        maxPriorityFeePerGas: toHex(userOp.maxPriorityFeePerGas ?? gasFees.maxPriorityFeePerGas),
+        signature: dummySignature,
+      };
+
+      if (userOp.factory && userOp.factoryData) {
+        rpcOp.factory = userOp.factory;
+        rpcOp.factoryData = userOp.factoryData;
+      } else if (userOp.initCode && userOp.initCode !== "0x" && userOp.initCode.length >= 42) {
+        rpcOp.factory = userOp.initCode.slice(0, 42) as Address;
+        rpcOp.factoryData = ("0x" + userOp.initCode.slice(42)) as Hex;
+      }
+
+      const res = await fetch(this.network.paymasterUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "pm_sponsorUserOperation",
+          params: [rpcOp, this.network.entryPoint],
+        }),
+      });
+
+      const data = await res.json();
+      if (data.result) {
+        const s = data.result;
+        const verificationGasLimit = BigInt(s.verificationGasLimit);
+        const callGasLimit = BigInt(s.callGasLimit);
+        const preVerificationGas = BigInt(s.preVerificationGas);
+
+        const paymaster = s.paymaster as Address;
+        const paymasterVerificationGasLimit = BigInt(s.paymasterVerificationGasLimit || "0");
+        const paymasterPostOpGasLimit = BigInt(s.paymasterPostOpGasLimit || "0");
+        const paymasterData = (s.paymasterData || "0x") as Hex;
+
+        const paymasterAndData = concat([
+          paymaster,
+          pad(toHex(paymasterVerificationGasLimit), { size: 16 }),
+          pad(toHex(paymasterPostOpGasLimit), { size: 16 }),
+          paymasterData,
+        ]);
+
+        return {
+          ...userOp,
+          paymasterAndData,
+          preVerificationGas,
+          accountGasLimits: UserOpService.packGasLimits(verificationGasLimit, callGasLimit),
+          verificationGasLimit,
+          callGasLimit,
+          paymaster,
+          paymasterVerificationGasLimit,
+          paymasterPostOpGasLimit,
+          paymasterData,
+        };
+      } else if (data.error) {
+        console.warn("Paymaster response error:", data.error);
+      }
+    } catch (e) {
+      console.warn("Paymaster sponsorship not applied, proceeding with default limits:", e);
+    }
+    return userOp;
   }
 
   /**
    * Compute EntryPoint v0.7 canonical UserOp Hash
    */
-  computeUserOpHash(userOp: PackedUserOp): Hash {
-    const packed = encodeAbiParameters(
-      parseAbiParameters("address, uint256, bytes32, bytes32, bytes32, uint256, bytes32, bytes32"),
-      [
-        userOp.sender,
-        userOp.nonce,
-        keccak256(userOp.initCode),
-        keccak256(userOp.callData),
-        userOp.accountGasLimits,
-        userOp.preVerificationGas,
-        userOp.gasFees,
-        keccak256(userOp.paymasterAndData),
-      ]
-    );
+  async computeUserOpHash(userOp: PackedUserOp): Promise<Hash> {
+    try {
+      const onChainHash = await this.client.readContract({
+        address: this.network.entryPoint as Address,
+        abi: ENTRYPOINT_ABI,
+        functionName: "getUserOpHash",
+        args: [
+          {
+            sender: userOp.sender,
+            nonce: userOp.nonce,
+            initCode: userOp.initCode,
+            callData: userOp.callData,
+            accountGasLimits: userOp.accountGasLimits,
+            preVerificationGas: userOp.preVerificationGas,
+            gasFees: userOp.gasFees,
+            paymasterAndData: userOp.paymasterAndData,
+            signature: "0x",
+          },
+        ],
+      });
+      return onChainHash as Hash;
+    } catch (err) {
+      console.warn("Could not read getUserOpHash from EntryPoint, computing locally:", err);
+      const packed = encodeAbiParameters(
+        parseAbiParameters("address, uint256, bytes32, bytes32, bytes32, uint256, bytes32, bytes32"),
+        [
+          userOp.sender,
+          userOp.nonce,
+          keccak256(userOp.initCode),
+          keccak256(userOp.callData),
+          userOp.accountGasLimits,
+          userOp.preVerificationGas,
+          userOp.gasFees,
+          keccak256(userOp.paymasterAndData),
+        ]
+      );
 
-    const enc = encodeAbiParameters(
-      parseAbiParameters("bytes32, address, uint256"),
-      [keccak256(packed), this.network.entryPoint as Address, BigInt(this.network.chainId)]
-    );
+      const enc = encodeAbiParameters(
+        parseAbiParameters("bytes32, address, uint256"),
+        [keccak256(packed), this.network.entryPoint as Address, BigInt(this.network.chainId)]
+      );
 
-    return keccak256(enc);
+      return keccak256(enc);
+    }
   }
 
   /**
@@ -318,34 +560,37 @@ export class UserOpService {
     verificationGasLimit: bigint;
     callGasLimit: bigint;
   }> {
-    try {
-      const res = await fetch(this.network.bundlerUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "eth_estimateUserOperationGas",
-          params: [this.formatUserOpForRpc(userOp), this.network.entryPoint],
-        }),
-      });
+    if (this.network.bundlerUrl) {
+      try {
+        const res = await fetch(this.network.bundlerUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_estimateUserOperationGas",
+            params: [this.formatUserOpForRpc(userOp), this.network.entryPoint],
+          }),
+        });
 
-      const data = await res.json();
-      if (data.result) {
-        return {
-          preVerificationGas: BigInt(data.result.preVerificationGas),
-          verificationGasLimit: BigInt(data.result.verificationGasLimit),
-          callGasLimit: BigInt(data.result.callGasLimit),
-        };
+        const data = await res.json();
+        if (data.result) {
+          return {
+            preVerificationGas: BigInt(data.result.preVerificationGas),
+            verificationGasLimit: BigInt(data.result.verificationGasLimit),
+            callGasLimit: BigInt(data.result.callGasLimit),
+          };
+        }
+      } catch (err) {
+        console.warn("Bundler gas estimation failed, using calibrated defaults:", err);
       }
-    } catch (err) {
-      console.warn("Bundler gas estimation failed, using calibrated defaults:", err);
     }
 
+    const limits = UserOpService.unpackGasLimits(userOp.accountGasLimits);
     return {
       preVerificationGas: userOp.preVerificationGas,
-      verificationGasLimit: 150000n,
-      callGasLimit: 150000n,
+      verificationGasLimit: limits.verificationGasLimit,
+      callGasLimit: limits.callGasLimit,
     };
   }
 
@@ -353,6 +598,10 @@ export class UserOpService {
    * Submit UserOperation to Bundler
    */
   async sendUserOperation(userOp: PackedUserOp): Promise<Hash> {
+    if (!this.network.bundlerUrl) {
+      throw new Error("Bundler not configured for this network");
+    }
+
     const rpcPayload = {
       jsonrpc: "2.0",
       id: Date.now(),
@@ -368,7 +617,8 @@ export class UserOpService {
 
     const data = await res.json();
     if (data.error) {
-      throw new Error(data.error.message || "Bundler rejected UserOperation");
+      const errMsg = data.error.message || data.error.data || "Bundler rejected UserOperation";
+      throw new Error(errMsg);
     }
 
     return data.result as Hash;
@@ -378,6 +628,10 @@ export class UserOpService {
    * Poll bundler for UserOp receipt
    */
   async waitForUserOpReceipt(userOpHash: Hash, timeoutMs = 60000): Promise<UserOpReceipt> {
+    if (!this.network.bundlerUrl) {
+      throw new Error("Bundler not configured for this network");
+    }
+
     const start = Date.now();
 
     while (Date.now() - start < timeoutMs) {
@@ -413,17 +667,43 @@ export class UserOpService {
     throw new Error("Timed out waiting for UserOperation inclusion");
   }
 
-  private formatUserOpForRpc(op: PackedUserOp) {
-    return {
+  formatUserOpForRpc(op: PackedUserOp) {
+    const limits = UserOpService.unpackGasLimits(op.accountGasLimits);
+    const fees = UserOpService.unpackGasFees(op.gasFees);
+
+    const rpcOp: any = {
       sender: op.sender,
       nonce: toHex(op.nonce),
-      initCode: op.initCode,
       callData: op.callData,
-      accountGasLimits: op.accountGasLimits,
+      callGasLimit: toHex(op.callGasLimit ?? limits.callGasLimit),
+      verificationGasLimit: toHex(op.verificationGasLimit ?? limits.verificationGasLimit),
       preVerificationGas: toHex(op.preVerificationGas),
-      gasFees: op.gasFees,
-      paymasterAndData: op.paymasterAndData,
+      maxFeePerGas: toHex(op.maxFeePerGas ?? fees.maxFeePerGas),
+      maxPriorityFeePerGas: toHex(op.maxPriorityFeePerGas ?? fees.maxPriorityFeePerGas),
       signature: op.signature,
     };
+
+    if (op.factory && op.factoryData) {
+      rpcOp.factory = op.factory;
+      rpcOp.factoryData = op.factoryData;
+    } else if (op.initCode && op.initCode !== "0x" && op.initCode.length >= 42) {
+      rpcOp.factory = op.initCode.slice(0, 42) as Address;
+      rpcOp.factoryData = ("0x" + op.initCode.slice(42)) as Hex;
+    }
+
+    if (op.paymaster) {
+      rpcOp.paymaster = op.paymaster;
+      rpcOp.paymasterVerificationGasLimit = toHex(op.paymasterVerificationGasLimit ?? 0n);
+      rpcOp.paymasterPostOpGasLimit = toHex(op.paymasterPostOpGasLimit ?? 0n);
+      rpcOp.paymasterData = op.paymasterData ?? "0x";
+    } else if (op.paymasterAndData && op.paymasterAndData !== "0x" && op.paymasterAndData.length >= 106) {
+      const raw = op.paymasterAndData;
+      rpcOp.paymaster = raw.slice(0, 42) as Address;
+      rpcOp.paymasterVerificationGasLimit = "0x" + raw.slice(42, 74);
+      rpcOp.paymasterPostOpGasLimit = "0x" + raw.slice(74, 106);
+      rpcOp.paymasterData = ("0x" + raw.slice(106)) as Hex;
+    }
+
+    return rpcOp;
   }
 }
