@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Navbar } from "../../src/components/Navbar";
 import { Navigation, TabType } from "../../src/components/Navigation";
 import { Welcome } from "../../src/pages/Welcome";
@@ -82,15 +82,43 @@ export const App: React.FC = () => {
   >("unclaimed");
   const [rewardTxHash, setRewardTxHash] = useState<string | undefined>(undefined);
 
+  const loadingDataRef = useRef(false);
+
   useEffect(() => {
     initWalletState();
   }, []);
 
+  // Automatic live balance updates: polls every 5s and listens for background confirmations
   useEffect(() => {
-    if (isUnlocked && activeAccount) {
+    if (!isUnlocked || !activeAccount) return;
+
+    loadAccountData();
+
+    const intervalId = setInterval(() => {
       loadAccountData();
+    }, 5000);
+
+    const handleRuntimeMessage = (message: any) => {
+      if (
+        message?.type === "TRANSACTION_CONFIRMED" ||
+        message?.type === "REFRESH_BALANCE" ||
+        message?.type === "TX_STATUS_UPDATED"
+      ) {
+        loadAccountData();
+      }
+    };
+
+    if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener(handleRuntimeMessage);
     }
-  }, [isUnlocked, activeAccount, network]);
+
+    return () => {
+      clearInterval(intervalId);
+      if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+        chrome.runtime.onMessage.removeListener(handleRuntimeMessage);
+      }
+    };
+  }, [isUnlocked, activeAccount?.address, network?.chainId, network?.rpcUrl]);
 
   const initWalletState = async () => {
     try {
@@ -122,6 +150,8 @@ export const App: React.FC = () => {
 
   const loadAccountData = async () => {
     if (!activeAccount) return;
+    if (loadingDataRef.current) return;
+    loadingDataRef.current = true;
     const accountMgr = new AccountManager(network);
     const client = createPublicClient({ transport: http(network.rpcUrl) });
 
@@ -226,6 +256,8 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       console.warn("Failed loading account data:", err);
+    } finally {
+      loadingDataRef.current = false;
     }
   };
 
@@ -344,8 +376,11 @@ export const App: React.FC = () => {
       throw new Error(res.error.message);
     }
 
-    // Refresh balances
-    await loadAccountData();
+    // Refresh balances immediately and schedule stepped polls to catch block inclusion
+    loadAccountData();
+    setTimeout(() => loadAccountData(), 2500);
+    setTimeout(() => loadAccountData(), 6000);
+    setTimeout(() => loadAccountData(), 12000);
 
     return {
       txHash: res.result,
@@ -428,7 +463,11 @@ export const App: React.FC = () => {
         chainId: network.chainId,
       });
 
-      await loadAccountData();
+      // Refresh balances immediately and schedule stepped polls to catch block inclusion
+      loadAccountData();
+      setTimeout(() => loadAccountData(), 2500);
+      setTimeout(() => loadAccountData(), 6000);
+      setTimeout(() => loadAccountData(), 12000);
     } catch (err: any) {
       console.error("Reward claim failed:", err);
       const msg = err?.message || String(err) || "";

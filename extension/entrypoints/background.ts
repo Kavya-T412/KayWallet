@@ -557,11 +557,22 @@ export default defineBackground(() => {
           });
 
           publicClient.waitForTransactionReceipt({ hash: txHash }).then(async (receipt) => {
+            const finalStatus = receipt.status === "success" ? "confirmed" : "failed";
             await StorageService.updateTransactionStatus(
               txHash,
-              receipt.status === "success" ? "confirmed" : "failed",
+              finalStatus,
               txHash
             );
+            try {
+              if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+                chrome.runtime.sendMessage({
+                  type: "TRANSACTION_CONFIRMED",
+                  txHash,
+                  status: finalStatus,
+                  from: owner.address,
+                }).catch(() => {});
+              }
+            } catch {}
           }).catch((err) => {
             console.warn("Background receipt poll error:", err);
           });
